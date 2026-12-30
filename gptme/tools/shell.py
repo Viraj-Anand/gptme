@@ -90,6 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from ..guards._grep_options import GREP_VARIABLES
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
 from ..sandbox import (
@@ -1355,6 +1356,8 @@ class ShellSession:
             # Inherit session env overrides so sudo commands behave consistently
             # (e.g. no pager, consistent EDITOR) with commands run via _run_pipe
             session_env = os.environ.copy()
+            for name in GREP_VARIABLES:
+                session_env.pop(name, None)
             session_env.update(
                 {
                     "PAGER": "",
@@ -1688,6 +1691,9 @@ class ShellSession:
         # process dies and is restarted, so we only need to clear it on the
         # success path.
         full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # grep reads its options the same way in every command. (Not `unset`: that would
+        # end bash's own POSIX mode as well.)
+        full_command += f"builtin export -n {' '.join(GREP_VARIABLES)}\n"
         # Capture the status before querying the physical cwd. Hex gives
         # arbitrary valid path bytes a portable, single-line encoding.
         # Snapshot cwd + exported env before reporting completion. This

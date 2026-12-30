@@ -29,6 +29,14 @@ from ._glob_reading import (
     glob_with_quotes,
     is_unclear_in_grep,
 )
+from ._grep_options import (
+    BSD_SHORT_OPTIONS,
+    DIRECTORY_ACTIONS,
+    LONG_OPTIONS,
+    SAME_OPTION,
+    SHORT_OPTIONS,
+    grep_environment,
+)
 from ._secret_lines import READ_LIMIT, env_value_lines, npmrc_other_lines, read_start
 
 if TYPE_CHECKING:
@@ -138,7 +146,7 @@ class _Grep:
     silver_searcher: bool = False
     # ag prints the ignore files it loads, whatever the pattern is.
     debug: bool = False
-    # A number too big for ag changes which word is the pattern.
+    # Which word is the pattern is unknown: a number too big for ag, `grep -X`.
     unclear: bool = False
     # ag searches the folder even in a pipe with --vimgrep and three others.
     ignores_pipe: bool = False
@@ -368,6 +376,7 @@ def _parse_grep(
     node: object | None = None,
     extra_args: list[object] | None = None,
     workspace: Path | None = None,
+    posix: bool = False,
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
@@ -375,6 +384,7 @@ def _parse_grep(
     after_context: list[tuple[str, str]] = []
     arguments = _raw_arguments(args, node, extra_args)
     args_iter: Iterator[tuple[str, str]] = iter(arguments)
+    known_letters = BSD_SHORT_OPTIONS if _MAY_BE_BSD_GREP else SHORT_OPTIONS
     long_flags = {
         "--recursive": "r",
         "--dereference-recursive": "R",
@@ -520,7 +530,7 @@ def _parse_grep(
                     result.filters.append((False, os.fsdecode(record)))
         elif flag == "d":
             # The value may be shortened too: `-d rec`.
-            value = _full_long_option(value, _GREP_DIRECTORY_ACTIONS)
+            value = _full_long_option(value, DIRECTORY_ACTIONS)
             if value == "recurse":
                 add_flag("r")
             elif value in {"skip", "read"}:
@@ -534,7 +544,7 @@ def _parse_grep(
             rest = list(args_iter)
             before = arguments[: len(arguments) - len(rest)]
             # What the shell expands before the `--` can take it as a value.
-            if not any(set("$`*?[{") & set(raw) for _, raw in before):
+            if not any(set("$`*?[{(") & set(raw) for _, raw in before):
                 result.never_options = [word for word, _ in rest]
             operands.extend(rest)
             break
@@ -542,7 +552,7 @@ def _parse_grep(
             name, eq, value = arg.partition("=")
             name_length = len(name)
             if not ripgrep:  # rg accepts full names only
-                name = _full_long_option(name, _GREP_LONG_OPTIONS, _GREP_SAME_OPTION)
+                name = _full_long_option(name, LONG_OPTIONS, SAME_OPTION)
                 # Not one of GNU grep's, which has a single option that starts so.
                 if _MAY_BE_BSD_GREP and name.startswith("--include-"):
                     name = _full_long_option(name, frozenset({"--include-dir"}))
@@ -604,6 +614,7 @@ def _parse_grep(
             for index, flag in enumerate(arg[1:], 1):
                 if ripgrep and flag == "L":
                     result.dereference = True
+                result.unclear |= not ripgrep and flag not in known_letters
                 # rg -L follows symlinks and -z searches compressed files;
                 # neither has GNU grep's filename-only/NUL-record meaning.
                 # rg -r/--replace consumes a replacement operand.
@@ -621,6 +632,8 @@ def _parse_grep(
                     break
             continue
         operands.append((arg, raw))
+        if posix:
+            operands.extend(args_iter)
     if after_context:
         # Which word is the pattern depends on the grep, so each counts as a file. If
         # one of the two has no file left, a recursive search goes through this folder.
@@ -644,24 +657,6 @@ def _parse_grep(
 # The grep of macOS and the BSDs reads some options and file name filters differently.
 # GNU grep may be installed there as well, so a filter counts only if it does in both.
 _MAY_BE_BSD_GREP = sys.platform not in {"linux", "win32"}
-
-# GNU grep's long options, all of them: which short forms are unique depends on it.
-_GREP_LONG_OPTIONS = frozenset(
-    f"--{name}"
-    for name in (
-        "after-context basic-regexp before-context binary binary-files byte-offset "
-        "color colour context count dereference-recursive devices directories "
-        "exclude exclude-dir exclude-from extended-regexp file files-with-matches "
-        "files-without-match fixed-regexp fixed-strings group-separator help "
-        "ignore-case include initial-tab invert-match label line-buffered "
-        "line-number line-regexp max-count no-filename no-group-separator "
-        "no-ignore-case no-messages null null-data only-matching perl-regexp quiet "
-        "recursive regexp silent text unix-byte-offsets version with-filename "
-        "word-regexp"
-    ).split()
-)
-_GREP_DIRECTORY_ACTIONS = frozenset({"read", "recurse", "skip"})
-_GREP_SAME_OPTION = {"--fixed-regexp": "--fixed-strings", "--colour": "--color"}
 
 
 def _full_long_option(
@@ -1520,8 +1515,12 @@ def find_secret_reach(
     *,
     links_to_secret: Callable[[str], bool] = lambda _path: False,
     workspace: Path | None = None,
+    posix: bool = False,
 ) -> str | None:
-    """Find a literal reader's direct, glob or shallow recursive secret operand."""
+    """Find a literal reader's direct, glob or shallow recursive secret operand.
+
+    With ``posix``, grep's options end at its first operand.
+    """
     from ._bash_parse import parse_readings
 
     def anchor(path: str) -> str:
@@ -1547,6 +1546,18 @@ def find_secret_reach(
 
     add_script(command)
     outer_roots = [root for root, _ in pending]
+    may_be_posix, sets_options = grep_environment(outer_roots, _READERS)
+    if may_be_posix and not posix:
+        found = find_secret_reach(
+            command,
+            is_secret,
+            normalize,
+            links_to_secret=links_to_secret,
+            workspace=workspace,
+            posix=True,
+        )
+        if found is not None:
+            return found
     while pending:
         node, redirected = pending.pop()
         pending.extend((child, redirected) for child in node.named_children)
@@ -1630,7 +1641,10 @@ def find_secret_reach(
                 node=node,
                 extra_args=extra_arg_nodes,  # type: ignore[arg-type]
                 workspace=workspace,
+                posix=posix and name != "rg",
             )
+            if grep.unclear or (sets_options and name != "rg"):
+                return (node.text or b"").decode(errors="replace")
         if grep and name == "fgrep":
             grep.flags += "F"
         extra_files = _expand_grep_patterns(grep) if grep else []
