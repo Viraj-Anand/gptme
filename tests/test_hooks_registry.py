@@ -1064,3 +1064,22 @@ class TestEdgeCases:
         assert len(messages) == 2
         assert messages[0].content == "valid message"
         assert messages[1].content == "another valid"
+
+
+@pytest.mark.parametrize("async_mode", [True, False])
+def test_register_rejects_async_def_hooks(async_mode: bool) -> None:
+    """async def hooks (and async generators) would never run; refuse them."""
+
+    async def coro_hook(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def agen_hook(*args: Any, **kwargs: Any) -> Any:
+        yield Message("system", "x")
+
+    registry = HookRegistry()
+    for name, func in [("coro", coro_hook), ("agen", agen_hook)]:
+        with pytest.raises(TypeError, match=name):
+            registry.register(
+                name, HookType.SESSION_START, func, async_mode=async_mode
+            )
+    assert not registry.hooks.get(HookType.SESSION_START)

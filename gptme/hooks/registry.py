@@ -146,8 +146,18 @@ class HookRegistry:
             func: The hook function to call
             priority: Higher priority runs first (default 0)
             enabled: Whether the hook is enabled (default True)
-            async_mode: If True, run in background thread without blocking (default False)
+            async_mode: If True, run in a background thread without blocking
+                (default False). This does not make ``async def`` hooks work:
+                hook functions must be normal functions or generators.
+
+        Raises:
+            TypeError: If ``func`` is an ``async def`` function or async generator.
         """
+        if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func):
+            raise TypeError(
+                f"Hook '{name}' is an async function; hooks must be normal "
+                "functions or generators (async_mode only runs them in a thread)"
+            )
         # Untyped plugins may bypass ToolSpec and pass string values directly.
         try:
             hook_type = registration_hook_type(hook_type)
